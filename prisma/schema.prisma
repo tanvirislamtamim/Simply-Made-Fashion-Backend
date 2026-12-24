@@ -1,0 +1,446 @@
+// Simply Made Fashion — Prisma Schema (Supabase PostgreSQL)
+// Conventions:
+// - All monetary values are stored as integer paisa (1 BDT = 100 paisa).
+// - Authentication is handled by Firebase Auth; users are linked via unique `firebaseUid`.
+// - No custom JWT/session tables are created for user authentication.
+// - Order status and payment status are strictly separated.
+// - Order items snapshot product title, SKU, size, color, and unit price at checkout.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================
+// Enums
+// ============================================================
+
+enum UserRole {
+  CUSTOMER
+  STAFF
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  PAID
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  COD
+  BKASH
+  SSLCOMMERZ
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_PAISA
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum BannerPlacement {
+  HOME_HERO
+  HOME_PROMO
+  SHOP_TOP
+}
+
+// ============================================================
+// Users & Addresses
+// ============================================================
+
+model User {
+  id            String    @id @default(cuid())
+  firebaseUid   String    @unique
+  email         String    @unique
+  fullName      String?
+  phone         String?
+  avatarUrl     String?
+  emailVerified Boolean   @default(false)
+  role          UserRole  @default(CUSTOMER)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  addresses     Address[]
+  cart          Cart?
+  wishlist      Wishlist[]
+  orders        Order[]
+  reviews       Review[]
+  couponUsages  CouponUsage[]
+
+  @@index([role])
+  @@index([createdAt])
+}
+
+model Address {
+  id            String   @id @default(cuid())
+  userId        String
+  label         String?  // e.g. Home, Office
+  recipientName String
+  phone         String
+  division      String   // e.g. Dhaka
+  district      String   // e.g. Dhaka
+  area          String?  // e.g. Gulshan, Banani, Dhanmondi
+  streetAddress String
+  postalCode    String?
+  isDefault     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, isDefault])
+}
+
+// ============================================================
+// Catalog: Categories, Products, Images, Variants
+// ============================================================
+
+model Category {
+  id          String     @id @default(cuid())
+  name        String
+  slug        String     @unique
+  description String?
+  imageUrl    String?
+  parentId    String?
+  sortOrder   Int        @default(0)
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  parent      Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Category[] @relation("CategoryHierarchy")
+  products    Product[]
+
+  @@index([parentId])
+  @@index([isActive, sortOrder])
+}
+
+model Product {
+  id                  String           @id @default(cuid())
+  name                String
+  slug                String           @unique
+  description         String
+  shortDescription    String?
+  categoryId          String
+  basePricePaisa      Int              // Regular price in integer paisa
+  discountPricePaisa  Int?             // Optional sale price in integer paisa (< basePricePaisa)
+  fabric              String?
+  careInstructions    String?
+  isFeatured          Boolean          @default(false)
+  isNewArrival        Boolean          @default(false)
+  isActive            Boolean          @default(true)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  category            Category         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  images              ProductImage[]
+  variants            ProductVariant[]
+  wishlistItems       Wishlist[]
+  orderItems          OrderItem[]
+  reviews             Review[]
+
+  @@index([categoryId])
+  @@index([isActive, isFeatured])
+  @@index([isActive, isNewArrival])
+  @@index([isActive, basePricePaisa])
+  @@index([createdAt])
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String
+  url       String
+  altText   String?
+  sortOrder Int      @default(0)
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sortOrder])
+}
+
+model ProductVariant {
+  id            String      @id @default(cuid())
+  productId     String
+  sku           String      @unique
+  size          String      // e.g. XS, S, M, L, XL, XXL
+  color         String      // e.g. Ivory, Black, Sand Beige
+  colorHex      String?     // e.g. #111111
+  stockQuantity Int         @default(0)
+  pricePaisa    Int?        // Optional variant-specific price override (paisa)
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  product       Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  cartItems     CartItem[]
+  orderItems    OrderItem[]
+
+  @@unique([productId, size, color])
+  @@index([productId, isActive])
+  @@index([stockQuantity])
+}
+
+// ============================================================
+// Cart & Wishlist
+// ============================================================
+
+model Cart {
+  id        String     @id @default(cuid())
+  userId    String     @unique
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items     CartItem[]
+}
+
+model CartItem {
+  id        String         @id @default(cuid())
+  cartId    String
+  variantId String
+  quantity  Int            @default(1)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  cart      Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, variantId])
+  @@index([variantId])
+}
+
+model Wishlist {
+  id        String   @id @default(cuid())
+  userId    String
+  productId String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId])
+  @@index([userId])
+  @@index([productId])
+}
+
+// ============================================================
+// Orders & Payments
+// ============================================================
+
+model Order {
+  id                  String        @id @default(cuid())
+  orderNumber         String        @unique
+  userId              String
+  orderStatus         OrderStatus   @default(PENDING)
+  paymentStatus       PaymentStatus @default(PENDING)
+  paymentMethod       PaymentMethod
+
+  // Financial totals in integer paisa (computed strictly on server)
+  subtotalPaisa       Int
+  discountPaisa       Int           @default(0)
+  shippingFeePaisa    Int           @default(0)
+  totalPaisa          Int
+
+  couponId            String?
+  couponCodeSnapshot  String?
+
+  // Shipping address snapshot (immutable record for historical accuracy)
+  shippingName        String
+  shippingPhone       String
+  shippingDivision    String
+  shippingDistrict    String
+  shippingArea        String?
+  shippingStreet      String
+  shippingPostalCode  String?
+
+  customerNote        String?
+  adminNote           String?
+  trackingNumber      String?
+
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  user                User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  coupon              Coupon?       @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  items               OrderItem[]
+  payments            Payment[]
+  couponUsages        CouponUsage[]
+
+  @@index([userId, createdAt])
+  @@index([orderStatus])
+  @@index([paymentStatus])
+  @@index([createdAt])
+}
+
+model OrderItem {
+  id                 String          @id @default(cuid())
+  orderId            String
+  productId          String?
+  variantId          String?
+
+  // Snapshots preserved even if product/variant changes or is deleted later
+  productName        String
+  productSlug        String
+  productImageUrl    String?
+  sku                String
+  size               String
+  color              String
+  unitPricePaisa     Int
+  quantity           Int
+  lineTotalPaisa     Int
+
+  order              Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product            Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant            ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([variantId])
+}
+
+model Payment {
+  id                    String        @id @default(cuid())
+  orderId               String
+  method                PaymentMethod
+  status                PaymentStatus @default(PENDING)
+  amountPaisa           Int
+  currency              String        @default("BDT")
+  isSandbox             Boolean       @default(true)
+
+  // Gateway transaction references
+  gatewayTransactionId  String?       @unique
+  gatewayPaymentId      String?
+  gatewayValidationId   String?
+  gatewayResponse       Json?
+  failureReason         String?
+  paidAt                DateTime?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  order                 Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([status])
+  @@index([method])
+}
+
+// ============================================================
+// Coupons
+// ============================================================
+
+model Coupon {
+  id                    String        @id @default(cuid())
+  code                  String        @unique
+  description           String?
+  discountType          DiscountType
+  discountValue         Int           // Percentage (1-100) if PERCENTAGE, or paisa if FIXED_PAISA
+  minOrderAmountPaisa   Int           @default(0)
+  maxDiscountPaisa      Int?          // Cap for percentage discounts
+  usageLimitTotal       Int?
+  usageLimitPerUser     Int?          @default(1)
+  usedCount             Int           @default(0)
+  startsAt              DateTime      @default(now())
+  expiresAt             DateTime?
+  isActive              Boolean       @default(true)
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  orders                Order[]
+  usages                CouponUsage[]
+
+  @@index([isActive, expiresAt])
+}
+
+model CouponUsage {
+  id            String   @id @default(cuid())
+  couponId      String
+  userId        String
+  orderId       String
+  discountPaisa Int
+  usedAt        DateTime @default(now())
+
+  coupon        Coupon   @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order         Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([couponId, orderId])
+  @@index([couponId, userId])
+  @@index([userId])
+}
+
+// ============================================================
+// Reviews, Banners & Store Settings
+// ============================================================
+
+model Review {
+  id          String       @id @default(cuid())
+  productId   String
+  userId      String
+  rating      Int          // 1 to 5 (enforced via Zod & API)
+  title       String?
+  comment     String
+  status      ReviewStatus @default(PENDING)
+  isVerified  Boolean      @default(false) // true when user actually purchased product
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  product     Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, userId])
+  @@index([productId, status])
+  @@index([userId])
+}
+
+model Banner {
+  id          String          @id @default(cuid())
+  title       String
+  subtitle    String?
+  imageUrl    String
+  ctaLabel    String?
+  ctaHref     String?
+  placement   BannerPlacement @default(HOME_HERO)
+  sortOrder   Int             @default(0)
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([placement, isActive, sortOrder])
+}
+
+model StoreSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       Json
+  description String?
+  updatedAt   DateTime @updatedAt
+}
